@@ -43,6 +43,7 @@ class MetroRenderer:
         self.selected_stations = []  # Pour créer une ligne
         self.selected_line_id = None  # Pour ajouter un train ou modifier une ligne
         self.extend_at_start = False  # Pour l'extension de ligne
+        self.insert_after_index = None  # Pour insertion au milieu d'une ligne
         self.paused = False
         
         # Interface
@@ -57,7 +58,7 @@ class MetroRenderer:
         
         pygame.init()
         self.screen = pygame.display.set_mode((width, height))
-        pygame.display.set_caption("Mini Metro - Jeu Complet")
+        pygame.display.set_caption("Mini Metro")
         self.clock = pygame.time.Clock()
         self.font = pygame.font.SysFont("Arial", FONT_SIZE)
         self.big_font = pygame.font.SysFont("Arial", FONT_SIZE_BIG, bold=True)
@@ -156,11 +157,12 @@ class MetroRenderer:
                     self.selected_stations = []
                     self.selected_line_id = None
                     self.extend_at_start = False
+                    self.insert_after_index = None
                 elif event.key == pygame.K_RETURN:
                     if self.mode == 'draw_line':
                         # Valider la création de la ligne
                         if len(self.selected_stations) >= 2:
-                            line = self.game.add_line(self.selected_stations, is_loop=False)
+                            line = self.game.add_line(self.selected_stations)
                             if line:
                                 # Ajouter automatiquement un train à la ligne
                                 self.game.add_train_to_line(line.id)
@@ -172,7 +174,8 @@ class MetroRenderer:
                     elif self.mode == 'extend_line':
                         # Valider l'extension de la ligne
                         if self.selected_line_id is not None and len(self.selected_stations) >= 1:
-                            if self.game.extend_line(self.selected_line_id, self.selected_stations, self.extend_at_start):
+                            if self.game.extend_line(self.selected_line_id, self.selected_stations, 
+                                                    self.extend_at_start, self.insert_after_index):
                                 print(f"✓ Ligne {self.selected_line_id} étendue de {len(self.selected_stations)} stations")
                             else:
                                 print("✗ Impossible d'étendre la ligne (manque de tunnels?)")
@@ -180,6 +183,7 @@ class MetroRenderer:
                             self.selected_stations = []
                             self.selected_line_id = None
                             self.extend_at_start = False
+                            self.insert_after_index = None
                 elif event.key == pygame.K_l and self.mode == 'draw_line':
                     # Touche L pour faire une boucle lors de la création
                     if len(self.selected_stations) >= 3:
@@ -202,6 +206,7 @@ class MetroRenderer:
         self.selected_stations = []
         self.selected_line_id = None
         self.extend_at_start = False
+        self.insert_after_index = None  # Pour insertion au milieu d'une ligne
         self.paused = False
         self.speed_multiplier = 1
         self.btn_pause.text = "Pause"
@@ -220,6 +225,7 @@ class MetroRenderer:
             self.mode = 'extend_line'
             self.selected_line_id = None
             self.selected_stations = []
+            self.insert_after_index = None
             return True
         
         elif self.btn_make_loop.is_clicked(pos):
@@ -266,20 +272,35 @@ class MetroRenderer:
                     else:
                         print("✗ Pas de train disponible")
                 else:
-                    # Étendre la ligne (si pas une boucle)
+                    # Étendre la ligne
+                    self.mode = 'extend_line'
+                    self.selected_line_id = clicked_line.id
+                    self.selected_stations = []
+                    
+                    # Déterminer quel point d'insertion est le plus proche
                     if not clicked_line.is_loop:
-                        self.mode = 'extend_line'
-                        self.selected_line_id = clicked_line.id
-                        self.selected_stations = []
-                        # Déterminer quel bout est le plus proche
+                        # Pour une ligne normale, choisir entre début et fin
                         start_station = self.game.stations[clicked_line.stations[0]]
                         end_station = self.game.stations[clicked_line.stations[-1]]
                         dist_start = np.linalg.norm(start_station.pos - np.array(world_pos))
                         dist_end = np.linalg.norm(end_station.pos - np.array(world_pos))
                         self.extend_at_start = dist_start < dist_end
-                        print(f"Mode extension de ligne (cliquez sur les stations)")
+                        self.insert_after_index = None
                     else:
-                        print("✗ Impossible d'étendre une boucle")
+                        # Pour une boucle, trouver le segment le plus proche
+                        min_dist = float('inf')
+                        best_index = 0
+                        for i in range(len(clicked_line.stations)):
+                            station1 = self.game.stations[clicked_line.stations[i]]
+                            station2_idx = (i + 1) % len(clicked_line.stations)
+                            station2 = self.game.stations[clicked_line.stations[station2_idx]]
+                            dist = self._point_to_segment_distance(world_pos, station1.pos, station2.pos)
+                            if dist < min_dist:
+                                min_dist = dist
+                                best_index = i
+                        self.insert_after_index = best_index
+                        self.extend_at_start = False
+                    print(f"Mode extension de ligne (cliquez sur les stations)")
                 return
             
             # Vérifier si on clique sur une station (pour commencer une nouvelle ligne)
@@ -303,9 +324,15 @@ class MetroRenderer:
             # Sélectionner les nouvelles stations
             clicked_station = self._find_clicked_station(world_pos)
             if clicked_station:
-                if clicked_station.id not in self.selected_stations:
-                    line = self.game.lines[self.selected_line_id]
-                    # Ne pas ajouter une station déjà sur la ligne
+                line = self.game.lines[self.selected_line_id]
+                
+                # Vérifier si on clique sur la première station pour fermer la boucle
+                if not line.is_loop and clicked_station.id == line.stations[0] and len(self.selected_stations) > 0:
+                    # Ajouter la première station à la fin pour signaler une boucle
+                    self.selected_stations.append(clicked_station.id)
+                    print(f"Bouclage détecté! Appuyez sur ENTER pour confirmer")
+                elif clicked_station.id not in self.selected_stations:
+                    # Ne pas ajouter une station déjà sur la ligne (sauf pour boucler)
                     if clicked_station.id not in line.stations:
                         self.selected_stations.append(clicked_station.id)
         
@@ -702,7 +729,7 @@ class MetroRenderer:
         
         # Ressources disponibles
         # placer en haut à droite
-        resources_x = self.width - 200
+        resources_x = self.width - 250
         resources_y = self.height - 600
         
         res_text = f"Lines: {self.game.available_lines}  Trains: {self.game.available_trains}  Tunnels: {self.game.available_tunnels}"

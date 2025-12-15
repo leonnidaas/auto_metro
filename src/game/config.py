@@ -17,7 +17,7 @@ TRAIN_WAITING_TIME = 20  # Ticks d'arrêt en gare
 
 # --- PARAMÈTRES DE SPAWN ---
 PASSENGER_SPAWN_RATE = 0.002  # Probabilité par tick
-STATION_SPAWN_INTERVAL = 5  # Nouvelle station tous les 5000 ticks
+STATION_SPAWN_INTERVAL = 5000  # Nouvelle station tous les 5000 ticks
 
 # --- PARAMÈTRES DE GAME OVER ---
 OVERCROWDED_LIMIT = 6  # Nombre max de passagers avant surcharge
@@ -101,9 +101,9 @@ MAPS: Dict[str, Dict] = {
 }
 
 # --- PARAMÈTRES DU ZOOM ---
-ZOOM_SPEED = 0.001  # Vitesse de transition du zoom
+ZOOM_SPEED = 0.001  # Vitesse de transition du zoom 0.001
 ZOOM_DECREASE_PER_STATION = 0.02  # Diminution du zoom par station
-MIN_ZOOM = 0.5  # Zoom minimum
+MIN_ZOOM = 0.2  # Zoom minimum
 MAX_ZOOM = 1.0  # Zoom maximum
 
 # --- PARAMÈTRES DE L'INTERFACE ---

@@ -153,10 +153,14 @@ class MetroGame:
         
         return False
 
-    def add_line(self, station_ids: List[int], is_loop: bool = False) -> Optional[Line]:
-        """Crée une nouvelle ligne de métro"""
+    def add_line(self, station_ids: List[int]) -> Optional[Line]:
+        """Crée une nouvelle ligne de métro
+        
+        Args:
+            station_ids: Liste des IDs de stations
+        """
         if self.available_lines <= 0:
-            return None
+            return None   
         
         # Compter les tunnels nécessaires
         tunnels_needed = 0
@@ -164,12 +168,7 @@ class MetroGame:
             u, v = station_ids[i], station_ids[i + 1]
             if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
                 tunnels_needed += 1
-        
-        if is_loop and len(station_ids) > 2:
-            u, v = station_ids[-1], station_ids[0]
-            if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
-                tunnels_needed += 1
-        
+
         # Vérifier si on a assez de tunnels
         if tunnels_needed > self.available_tunnels:
             return None
@@ -177,7 +176,7 @@ class MetroGame:
         line_id = len(self.lines)
         color = LINE_COLORS[line_id % len(LINE_COLORS)]
         
-        line = Line(line_id, station_ids, color, is_loop=is_loop, tunnels_used=tunnels_needed)
+        line = Line(line_id, station_ids, color)
         self.lines.append(line)
         self.available_lines -= 1
         self.available_tunnels -= tunnels_needed
@@ -192,17 +191,8 @@ class MetroGame:
             else:
                 self.graph[u][v]['lines'].append(line_id)
         
-        # Boucle : connecter la dernière station à la première
-        if is_loop and len(station_ids) > 2:
-            u, v = station_ids[-1], station_ids[0]
-            dist = np.linalg.norm(self.stations[u].pos - self.stations[v].pos)
-            crosses_river = self.crosses_river(self.stations[u].pos, self.stations[v].pos)
-            if not self.graph.has_edge(u, v):
-                self.graph.add_edge(u, v, weight=dist, lines=[line_id], tunnel=crosses_river)
-            else:
-                self.graph[u][v]['lines'].append(line_id)
-        
         return line
+    
 
     def add_train_to_line(self, line_id: int) -> Optional[Train]:
         """Ajoute un train à une ligne existante"""
@@ -222,19 +212,48 @@ class MetroGame:
         return new_train
 
     def extend_line(self, line_id: int, new_station_ids: List[int], 
-                    extend_at_start: bool = False) -> bool:
-        """Étend une ligne existante en ajoutant de nouvelles stations"""
+                    extend_at_start: bool = False, insert_after_index: Optional[int] = None) -> bool:
+        """Étend une ligne existante en ajoutant de nouvelles stations
+        
+        Args:
+            line_id: ID de la ligne à étendre
+            new_station_ids: Liste des nouvelles stations à ajouter
+            extend_at_start: Si True, ajoute au début de la ligne
+            insert_after_index: Si spécifié, insère après cette position dans line.stations
+        """
         if line_id >= len(self.lines) or self.lines[line_id] is None:
             return False
         
         line = self.lines[line_id]
         
-        # Ne pas permettre d'étendre une boucle
-        if line.is_loop:
+        # Si on ferme la boucle (première station = dernière de new_station_ids)
+        if len(new_station_ids) > 0 and new_station_ids[-1] == line.stations[0] and not line.is_loop:
+            # On veut créer une boucle
+            # Retirer la dernière station de new_station_ids car elle est déjà le début
+            new_station_ids = new_station_ids[:-1]
+            if len(new_station_ids) == 0:
+                # Juste convertir en boucle
+                return self.convert_to_loop(line_id)
+            # Sinon, ajouter les stations puis convertir en boucle
+            success = self.extend_line(line_id, new_station_ids, extend_at_start=False)
+            if success:
+                return self.convert_to_loop(line_id)
             return False
         
-        # Vérifier les tunnels nécessaires
-        if extend_at_start:
+        # Déterminer les paires de connexions
+        if insert_after_index is not None:
+            # Insertion au milieu
+            if insert_after_index < 0 or insert_after_index >= len(line.stations) - 1:
+                return False
+            connection_pairs = []
+            # Connecter la station précédente à la première nouvelle station
+            connection_pairs.append((line.stations[insert_after_index], new_station_ids[0]))
+            # Connecter les nouvelles stations entre elles
+            for i in range(len(new_station_ids) - 1):
+                connection_pairs.append((new_station_ids[i], new_station_ids[i + 1]))
+            # Connecter la dernière nouvelle station à la station suivante
+            connection_pairs.append((new_station_ids[-1], line.stations[insert_after_index + 1]))
+        elif extend_at_start:
             connection_pairs = [(new_station_ids[-1], line.stations[0])]
             for i in range(len(new_station_ids) - 1):
                 connection_pairs.append((new_station_ids[i], new_station_ids[i + 1]))
@@ -249,11 +268,28 @@ class MetroGame:
             if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
                 tunnels_needed += 1
         
+        # Si insertion au milieu, retirer le tunnel de l'ancienne connexion
+        if insert_after_index is not None:
+            old_u, old_v = line.stations[insert_after_index], line.stations[insert_after_index + 1]
+            if self.crosses_river(self.stations[old_u].pos, self.stations[old_v].pos):
+                tunnels_needed -= 1
+        
         if tunnels_needed > self.available_tunnels:
             return False
         
         # Mettre à jour la ligne
-        if extend_at_start:
+        if insert_after_index is not None:
+            # Insertion au milieu
+            line.stations = (line.stations[:insert_after_index + 1] + 
+                           new_station_ids + 
+                           line.stations[insert_after_index + 1:])
+            # Retirer l'ancienne connexion du graphe
+            old_u, old_v = line.stations[insert_after_index], line.stations[insert_after_index + len(new_station_ids) + 1]
+            if self.graph.has_edge(old_u, old_v) and line_id in self.graph[old_u][old_v]['lines']:
+                self.graph[old_u][old_v]['lines'].remove(line_id)
+                if not self.graph[old_u][old_v]['lines']:
+                    self.graph.remove_edge(old_u, old_v)
+        elif extend_at_start:
             line.stations = new_station_ids + line.stations
         else:
             line.stations = line.stations + new_station_ids

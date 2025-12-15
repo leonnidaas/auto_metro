@@ -14,3 +14,5 @@ class Line:
     trains: List = field(default_factory=list)
     is_loop: bool = False
     tunnels_used: int = 0  # Nombre de tunnels utilisés par cette ligne
+
+    
