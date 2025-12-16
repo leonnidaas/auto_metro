@@ -75,10 +75,10 @@ class MetroGame:
 
     def add_station(self, x: float, y: float, station_type: int) -> Station:
         """Ajoute une nouvelle station au jeu"""
-        s_id = len(self.stations)
-        new_station = Station(s_id, x, y, station_type)
+        station_id = len(self.stations)
+        new_station = Station(station_id, x, y, station_type)
         self.stations.append(new_station)
-        self.graph.add_node(s_id, pos=(x, y), type=station_type)
+        self.graph.add_node(station_id, pos=(x, y), type=station_type)
         return new_station
 
     def spawn_random_station(self) -> Optional[Station]:
@@ -157,15 +157,25 @@ class MetroGame:
         """Crée une nouvelle ligne de métro
         
         Args:
-            station_ids: Liste des IDs de stations
+            station_ids: Liste des IDs de stations (si première == dernière, crée une boucle)
         """
         if self.available_lines <= 0:
-            return None   
+            return None
+        
+        # Détecter si c'est une boucle (première station == dernière station)
+        is_loop = len(station_ids) >= 4 and station_ids[0] == station_ids[-1]
+        
         
         # Compter les tunnels nécessaires
         tunnels_needed = 0
         for i in range(len(station_ids) - 1):
             u, v = station_ids[i], station_ids[i + 1]
+            if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
+                tunnels_needed += 1
+        
+        # Si c'est une boucle, vérifier aussi la connexion de fermeture
+        if is_loop:
+            u, v = station_ids[-1], station_ids[0]
             if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
                 tunnels_needed += 1
 
@@ -177,6 +187,8 @@ class MetroGame:
         color = LINE_COLORS[line_id % len(LINE_COLORS)]
         
         line = Line(line_id, station_ids, color)
+        line.tunnels_used = tunnels_needed
+        
         self.lines.append(line)
         self.available_lines -= 1
         self.available_tunnels -= tunnels_needed
@@ -184,6 +196,16 @@ class MetroGame:
         # Mise à jour du graphe
         for i in range(len(station_ids) - 1):
             u, v = station_ids[i], station_ids[i + 1]
+            dist = np.linalg.norm(self.stations[u].pos - self.stations[v].pos)
+            crosses_river = self.crosses_river(self.stations[u].pos, self.stations[v].pos)
+            if not self.graph.has_edge(u, v):
+                self.graph.add_edge(u, v, weight=dist, lines=[line_id], tunnel=crosses_river)
+            else:
+                self.graph[u][v]['lines'].append(line_id)
+        
+        # Si c'est une boucle, ajouter l'arête de fermeture
+        if is_loop:
+            u, v = station_ids[-1], station_ids[0]
             dist = np.linalg.norm(self.stations[u].pos - self.stations[v].pos)
             crosses_river = self.crosses_river(self.stations[u].pos, self.stations[v].pos)
             if not self.graph.has_edge(u, v):
@@ -203,7 +225,7 @@ class MetroGame:
         route_stations = [self.stations[i] for i in line.stations]
         
         new_train = Train(len(self.trains), line_id, route_stations, line.color)
-        new_train.is_loop = line.is_loop
+        
         
         self.trains.append(new_train)
         line.trains.append(new_train)
@@ -226,19 +248,6 @@ class MetroGame:
         
         line = self.lines[line_id]
         
-        # Si on ferme la boucle (première station = dernière de new_station_ids)
-        if len(new_station_ids) > 0 and new_station_ids[-1] == line.stations[0] and not line.is_loop:
-            # On veut créer une boucle
-            # Retirer la dernière station de new_station_ids car elle est déjà le début
-            new_station_ids = new_station_ids[:-1]
-            if len(new_station_ids) == 0:
-                # Juste convertir en boucle
-                return self.convert_to_loop(line_id)
-            # Sinon, ajouter les stations puis convertir en boucle
-            success = self.extend_line(line_id, new_station_ids, extend_at_start=False)
-            if success:
-                return self.convert_to_loop(line_id)
-            return False
         
         # Déterminer les paires de connexions
         if insert_after_index is not None:
@@ -315,48 +324,207 @@ class MetroGame:
                 train.current_target_index = len(train.route) - 1
         
         return True
-    
-    def convert_to_loop(self, line_id: int) -> bool:
-        """Convertit une ligne en boucle en connectant les extrémités"""
+
+
+    def remove_station_from_line(self, line_id: int, station_id: int) -> bool:
+        """Retire une station d'une ligne existante
+        
+        Args:
+            line_id: ID de la ligne
+            station_id: ID de la station à retirer
+        
+        Returns:
+            True si réussi, False sinon
+        """
         if line_id >= len(self.lines) or self.lines[line_id] is None:
             return False
         
         line = self.lines[line_id]
         
-        # Déjà une boucle
+        # Vérifier que la station est sur la ligne
+        if station_id not in line.stations:
+            return False
+        
+        # Si la ligne n'aura plus que 1 station, la supprimer complètement
+        if len(line.stations) <= 2:
+            self.remove_line(line_id)
+            return True
+        
+        # Trouver l'index de la station
+        station_index = line.stations.index(station_id)
+        
+        # Libérer les tunnels si nécessaire
+        tunnels_freed = 0
+        
+        # Si c'est une boucle et qu'on retire une station
         if line.is_loop:
-            return False
-        
-        # Besoin d'au moins 3 stations
-        if len(line.stations) < 3:
-            return False
-        
-        # Vérifier le tunnel nécessaire
-        u, v = line.stations[-1], line.stations[0]
-        if self.crosses_river(self.stations[u].pos, self.stations[v].pos):
-            if self.available_tunnels < 1:
-                return False
-            line.tunnels_used += 1
-            self.available_tunnels -= 1
-        
-        # Convertir en boucle
-        line.is_loop = True
-        
-        # Mettre à jour le graphe
-        dist = np.linalg.norm(self.stations[u].pos - self.stations[v].pos)
-        crosses_river = self.crosses_river(self.stations[u].pos, self.stations[v].pos)
-        if not self.graph.has_edge(u, v):
-            self.graph.add_edge(u, v, weight=dist, lines=[line_id], tunnel=crosses_river)
+            # Vérifier les deux connexions de cette station
+            prev_station = line.stations[(station_index - 1) % len(line.stations)]
+            next_station = line.stations[(station_index + 1) % len(line.stations)]
+            
+            # Connexion précédente -> station (vérifier si c'est un tunnel dans le graphe)
+            if self.graph.has_edge(prev_station, station_id):
+                edge_data = self.graph[prev_station][station_id]
+                if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                    # Si c'est le seul utilisant ce tunnel, on le libère
+                    if len(edge_data['lines']) == 1:
+                        tunnels_freed += 1
+            
+            # Connexion station -> suivante
+            if self.graph.has_edge(station_id, next_station):
+                edge_data = self.graph[station_id][next_station]
+                if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                    if len(edge_data['lines']) == 1:
+                        tunnels_freed += 1
+            
+            # Vérifier si la nouvelle connexion nécessite un tunnel
+            new_crosses_river = self.crosses_river(self.stations[prev_station].pos, self.stations[next_station].pos)
+            if new_crosses_river:
+                # Vérifier si la connexion existe déjà avec un tunnel
+                if self.graph.has_edge(prev_station, next_station):
+                    if not self.graph[prev_station][next_station].get('tunnel', False):
+                        # Besoin d'un nouveau tunnel
+                        if tunnels_freed < 1 and self.available_tunnels < 1:
+                            return False
+                        tunnels_freed -= 1
+                else:
+                    # Nouvelle connexion nécessitant un tunnel
+                    if tunnels_freed < 1 and self.available_tunnels < 1:
+                        return False
+                    tunnels_freed -= 1
         else:
-            if line_id not in self.graph[u][v]['lines']:
-                self.graph[u][v]['lines'].append(line_id)
+            # Ligne non-boucle
+            if station_index == 0:
+                # Première station: vérifier connexion avec la suivante
+                next_station = line.stations[1]
+                if self.graph.has_edge(station_id, next_station):
+                    edge_data = self.graph[station_id][next_station]
+                    if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                        if len(edge_data['lines']) == 1:
+                            tunnels_freed += 1
+            elif station_index == len(line.stations) - 1:
+                # Dernière station: vérifier connexion avec la précédente
+                prev_station = line.stations[-2]
+                if self.graph.has_edge(prev_station, station_id):
+                    edge_data = self.graph[prev_station][station_id]
+                    if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                        if len(edge_data['lines']) == 1:
+                            tunnels_freed += 1
+            else:
+                # Station au milieu
+                prev_station = line.stations[station_index - 1]
+                next_station = line.stations[station_index + 1]
+                
+                # Vérifier les deux connexions actuelles
+                if self.graph.has_edge(prev_station, station_id):
+                    edge_data = self.graph[prev_station][station_id]
+                    if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                        if len(edge_data['lines']) == 1:
+                            tunnels_freed += 1
+                
+                if self.graph.has_edge(station_id, next_station):
+                    edge_data = self.graph[station_id][next_station]
+                    if edge_data.get('tunnel', False) and line_id in edge_data.get('lines', []):
+                        if len(edge_data['lines']) == 1:
+                            tunnels_freed += 1
+                
+                # Vérifier si la nouvelle connexion nécessite un tunnel
+                new_crosses_river = self.crosses_river(self.stations[prev_station].pos, self.stations[next_station].pos)
+                if new_crosses_river:
+                    # Vérifier si la connexion existe déjà avec un tunnel
+                    if self.graph.has_edge(prev_station, next_station):
+                        if not self.graph[prev_station][next_station].get('tunnel', False):
+                            # Besoin d'un nouveau tunnel
+                            if tunnels_freed < 1 and self.available_tunnels < 1:
+                                return False
+                            tunnels_freed -= 1
+                    else:
+                        # Nouvelle connexion nécessitant un tunnel
+                        if tunnels_freed < 1 and self.available_tunnels < 1:
+                            return False
+                        tunnels_freed -= 1
         
-        # Mettre à jour les trains
+        # Mettre à jour le graphe: retirer les arêtes liées à cette station
+        if line.is_loop:
+            prev_station = line.stations[(station_index - 1) % len(line.stations)]
+            next_station = line.stations[(station_index + 1) % len(line.stations)]
+            
+            # Retirer line_id des connexions impliquant station_id
+            if self.graph.has_edge(prev_station, station_id):
+                self.graph[prev_station][station_id]['lines'].remove(line_id)
+                if not self.graph[prev_station][station_id]['lines']:
+                    self.graph.remove_edge(prev_station, station_id)
+            
+            if self.graph.has_edge(station_id, next_station):
+                self.graph[station_id][next_station]['lines'].remove(line_id)
+                if not self.graph[station_id][next_station]['lines']:
+                    self.graph.remove_edge(station_id, next_station)
+            
+            # Ajouter/mettre à jour la nouvelle connexion
+            dist = np.linalg.norm(self.stations[prev_station].pos - self.stations[next_station].pos)
+            crosses_river = self.crosses_river(self.stations[prev_station].pos, self.stations[next_station].pos)
+            if not self.graph.has_edge(prev_station, next_station):
+                self.graph.add_edge(prev_station, next_station, weight=dist, lines=[line_id], tunnel=crosses_river)
+            else:
+                if line_id not in self.graph[prev_station][next_station]['lines']:
+                    self.graph[prev_station][next_station]['lines'].append(line_id)
+        else:
+            if station_index == 0:
+                # Première station
+                next_station = line.stations[1]
+                if self.graph.has_edge(station_id, next_station):
+                    self.graph[station_id][next_station]['lines'].remove(line_id)
+                    if not self.graph[station_id][next_station]['lines']:
+                        self.graph.remove_edge(station_id, next_station)
+            elif station_index == len(line.stations) - 1:
+                # Dernière station
+                prev_station = line.stations[-2]
+                if self.graph.has_edge(prev_station, station_id):
+                    self.graph[prev_station][station_id]['lines'].remove(line_id)
+                    if not self.graph[prev_station][station_id]['lines']:
+                        self.graph.remove_edge(prev_station, station_id)
+            else:
+                # Station au milieu
+                prev_station = line.stations[station_index - 1]
+                next_station = line.stations[station_index + 1]
+                
+                # Retirer les arêtes
+                if self.graph.has_edge(prev_station, station_id):
+                    self.graph[prev_station][station_id]['lines'].remove(line_id)
+                    if not self.graph[prev_station][station_id]['lines']:
+                        self.graph.remove_edge(prev_station, station_id)
+                
+                if self.graph.has_edge(station_id, next_station):
+                    self.graph[station_id][next_station]['lines'].remove(line_id)
+                    if not self.graph[station_id][next_station]['lines']:
+                        self.graph.remove_edge(station_id, next_station)
+                
+                # Ajouter la nouvelle connexion
+                dist = np.linalg.norm(self.stations[prev_station].pos - self.stations[next_station].pos)
+                crosses_river = self.crosses_river(self.stations[prev_station].pos, self.stations[next_station].pos)
+                if not self.graph.has_edge(prev_station, next_station):
+                    self.graph.add_edge(prev_station, next_station, weight=dist, lines=[line_id], tunnel=crosses_river)
+                else:
+                    if line_id not in self.graph[prev_station][next_station]['lines']:
+                        self.graph[prev_station][next_station]['lines'].append(line_id)
+        
+        # Retirer la station de la ligne
+        line.stations.remove(station_id)
+        
+        # Libérer les tunnels
+        line.tunnels_used -= tunnels_freed
+        self.available_tunnels += tunnels_freed
+        
+        # Mettre à jour les trains sur cette ligne
+        route_stations = [self.stations[i] for i in line.stations]
         for train in line.trains:
-            train.is_loop = True
+            train.route = route_stations
+            # Ajuster l'index de la cible si nécessaire
+            if train.current_target_index >= len(train.route):
+                train.current_target_index = len(train.route) - 1
         
         return True
-
+    
     def remove_line(self, line_id: int):
         """Supprime une ligne (et ses trains)"""
         if line_id >= len(self.lines) or self.lines[line_id] is None:

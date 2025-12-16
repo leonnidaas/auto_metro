@@ -24,8 +24,14 @@ class Train:
         self.pos = np.copy(self.route[0].pos)  # Commence à la première station
         self.speed = TRAIN_SPEED
         self.waiting_at_station = 0  # Compteur pour l'arrêt en gare
-        self.is_loop = False  # True si la ligne fait une boucle
         self.last_delivered = 0  # Nombre de passagers livrés lors du dernier arrêt
+
+    @property
+    def is_loop(self) -> bool:
+        """Calcule dynamiquement si la ligne est une boucle"""
+        if len(self.route) > 2 and self.route[0].id == self.route[-1].id:
+            return True
+        return False
 
     def get_pixel_position(self) -> Tuple[float, float]:
         """Retourne la position du train en pixels"""

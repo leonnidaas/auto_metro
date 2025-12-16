@@ -114,8 +114,10 @@ FONT_SIZE_BIG = 24
 
 # --- PARAMÈTRES DE DÉTECTION ---
 STATION_CLICK_RADIUS = 25
-LINE_CLICK_RADIUS = 15
+LINE_CLICK_RADIUS = 4
 
 
 ## --- PARAMÈTRES ESTETIQUES ---
 TRAIN_SIZE = (22, 15)  # Largeur, Hauteur du train en pixels
+LINEWIDTH = 6  # Largeur des lignes de métro
+EXTENSION_LENGTH = 25  # Taille des extrémités des lignes

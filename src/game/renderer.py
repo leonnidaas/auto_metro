@@ -5,7 +5,7 @@ from src.game.config import (
     COLORS, SHAPES, WIDTH, HEIGHT,
     ZOOM_SPEED, ZOOM_DECREASE_PER_STATION, MIN_ZOOM, MAX_ZOOM,
     BUTTON_HEIGHT, BUTTON_Y_OFFSET, FONT_SIZE, FONT_SIZE_BIG,
-    STATION_CLICK_RADIUS, LINE_CLICK_RADIUS, TRAIN_SIZE
+    STATION_CLICK_RADIUS, LINE_CLICK_RADIUS, TRAIN_SIZE, LINEWIDTH, EXTENSION_LENGTH
 )
 from typing import Optional, List, Tuple
 
@@ -39,7 +39,7 @@ class MetroRenderer:
         self.screen = None
         
         # Mode d'interaction
-        self.mode = 'normal'  # 'normal', 'draw_line', 'add_train', 'extend_line', 'make_loop'
+        self.mode = 'normal'  # 'normal', 'draw_line', 'add_train', 'extend_line', 'make_loop', 'remove_station'
         self.selected_stations = []  # Pour créer une ligne
         self.selected_line_id = None  # Pour ajouter un train ou modifier une ligne
         self.extend_at_start = False  # Pour l'extension de ligne
@@ -71,12 +71,13 @@ class MetroRenderer:
         
         self.btn_new_line = Button(10, y_start, 90, BUTTON_HEIGHT, "New Line", COLORS['button'])
         self.btn_extend_line = Button(110, y_start, 100, BUTTON_HEIGHT, "Extend Line", COLORS['button'])
-        self.btn_make_loop = Button(220, y_start, 90, BUTTON_HEIGHT, "Make Loop", COLORS['button'])
-        self.btn_add_train = Button(320, y_start, 90, BUTTON_HEIGHT, "Add Train", COLORS['button'])
-        self.btn_pause = Button(420, y_start, 70, BUTTON_HEIGHT, "Pause", COLORS['button'])
-        self.btn_speed = Button(500, y_start, 80, BUTTON_HEIGHT, "Speed 1x", COLORS['button'])
+        self.btn_remove_station = Button(220, y_start, 110, BUTTON_HEIGHT, "Remove Station", COLORS['button'])
+       
+        self.btn_add_train = Button(440, y_start, 90, BUTTON_HEIGHT, "Add Train", COLORS['button'])
+        self.btn_pause = Button(540, y_start, 70, BUTTON_HEIGHT, "Pause", COLORS['button'])
+        self.btn_speed = Button(620, y_start, 80, BUTTON_HEIGHT, "Speed 1x", COLORS['button'])
         
-        self.buttons = [self.btn_new_line, self.btn_extend_line, self.btn_make_loop, 
+        self.buttons = [self.btn_new_line, self.btn_extend_line, self.btn_remove_station,
                        self.btn_add_train, self.btn_pause, self.btn_speed]
         
         # Bouton restart (sera affiché seulement au game over)
@@ -86,10 +87,26 @@ class MetroRenderer:
     
     def update_zoom(self):
         """Met à jour le zoom progressif en fonction du nombre de stations"""
-        num_stations = len(self.game.stations)
-        if num_stations > 3:
-            # Le zoom diminue lentement avec le nombre de stations
-            self.target_zoom = max(MIN_ZOOM, MAX_ZOOM - (num_stations - 3) * ZOOM_DECREASE_PER_STATION)
+        if not self.game.stations or len(self.game.stations) <= 3:
+            self.target_zoom = MAX_ZOOM
+        else:
+            # Calculer la boîte englobante de toutes les stations
+            min_x = min(s.pos[0] for s in self.game.stations)
+            max_x = max(s.pos[0] for s in self.game.stations)
+            min_y = min(s.pos[1] for s in self.game.stations)
+            max_y = max(s.pos[1] for s in self.game.stations)
+            
+            # Ajouter une marge
+            margin = 100
+            width_needed = max_x - min_x + 2 * margin
+            height_needed = max_y - min_y + 2 * margin
+            
+            # Calculer le zoom nécessaire pour tout voir
+            zoom_x = self.width / width_needed if width_needed > 0 else MAX_ZOOM
+            zoom_y = self.height / height_needed if height_needed > 0 else MAX_ZOOM
+            
+            # Prendre le plus petit zoom pour que tout soit visible
+            self.target_zoom = max(MIN_ZOOM, min(zoom_x, zoom_y, MAX_ZOOM))
         
         # Transition douce vers le zoom cible
         if abs(self.zoom - self.target_zoom) > 0.001:
@@ -99,10 +116,16 @@ class MetroRenderer:
         
         # Centrer la caméra sur le centre des stations
         if self.game.stations:
-            avg_x = sum(s.pos[0] for s in self.game.stations) / len(self.game.stations)
-            avg_y = sum(s.pos[1] for s in self.game.stations) / len(self.game.stations)
-            self.camera_x = avg_x - self.width / (2 * self.zoom)
-            self.camera_y = avg_y - self.height / (2 * self.zoom)
+            min_x = min(s.pos[0] for s in self.game.stations)
+            max_x = max(s.pos[0] for s in self.game.stations)
+            min_y = min(s.pos[1] for s in self.game.stations)
+            max_y = max(s.pos[1] for s in self.game.stations)
+            
+            center_x = (min_x + max_x) / 2
+            center_y = (min_y + max_y) / 2
+            
+            self.camera_x = center_x - self.width / (2 * self.zoom)
+            self.camera_y = center_y - self.height / (2 * self.zoom)
     
     def world_to_screen(self, x, y):
         """Convertit des coordonnées du monde en coordonnées écran avec zoom"""
@@ -184,18 +207,6 @@ class MetroRenderer:
                             self.selected_line_id = None
                             self.extend_at_start = False
                             self.insert_after_index = None
-                elif event.key == pygame.K_l and self.mode == 'draw_line':
-                    # Touche L pour faire une boucle lors de la création
-                    if len(self.selected_stations) >= 3:
-                        line = self.game.add_line(self.selected_stations, is_loop=True)
-                        if line:
-                            self.game.add_train_to_line(line.id)
-                            print(f"✓ Nouvelle ligne en boucle créée!")
-                        else:
-                            print("✗ Impossible de créer la boucle")
-                        self.mode = 'normal'
-                        self.selected_stations = []
-                    
         return True
     
     def _restart_game(self):
@@ -228,9 +239,10 @@ class MetroRenderer:
             self.insert_after_index = None
             return True
         
-        elif self.btn_make_loop.is_clicked(pos):
-            self.mode = 'make_loop'
+        elif self.btn_remove_station.is_clicked(pos):
+            self.mode = 'remove_station'
             self.selected_line_id = None
+            self.selected_stations = []
             return True
             
         elif self.btn_add_train.is_clicked(pos):
@@ -272,35 +284,85 @@ class MetroRenderer:
                     else:
                         print("✗ Pas de train disponible")
                 else:
-                    # Étendre la ligne
+                    # Étendre la ligne à partir du point cliqué
                     self.mode = 'extend_line'
                     self.selected_line_id = clicked_line.id
                     self.selected_stations = []
                     
-                    # Déterminer quel point d'insertion est le plus proche
+                    # Trouver le segment le plus proche du clic
+                    min_dist = float('inf')
+                    best_index = 0
+                    extension_threshold = 25 / self.zoom  # Zone de détection des extrémités (incluant le T)
+                    
+                    # D'abord vérifier si on clique près d'une extrémité (zone T)
                     if not clicked_line.is_loop:
-                        # Pour une ligne normale, choisir entre début et fin
-                        start_station = self.game.stations[clicked_line.stations[0]]
-                        end_station = self.game.stations[clicked_line.stations[-1]]
-                        dist_start = np.linalg.norm(start_station.pos - np.array(world_pos))
-                        dist_end = np.linalg.norm(end_station.pos - np.array(world_pos))
-                        self.extend_at_start = dist_start < dist_end
-                        self.insert_after_index = None
-                    else:
-                        # Pour une boucle, trouver le segment le plus proche
-                        min_dist = float('inf')
-                        best_index = 0
-                        for i in range(len(clicked_line.stations)):
-                            station1 = self.game.stations[clicked_line.stations[i]]
+                        first_station = self.game.stations[clicked_line.stations[0]]
+                        second_station = self.game.stations[clicked_line.stations[1]]
+                        last_station = self.game.stations[clicked_line.stations[-1]]
+                        before_last_station = self.game.stations[clicked_line.stations[-2]]
+                        
+                        # Calculer les directions vers l'extérieur
+                        direction_start = first_station.pos - second_station.pos
+                        length_start = np.linalg.norm(direction_start)
+                        if length_start > 0:
+                            direction_start = direction_start / length_start
+                        
+                        direction_end = last_station.pos - before_last_station.pos
+                        length_end = np.linalg.norm(direction_end)
+                        if length_end > 0:
+                            direction_end = direction_end / length_end
+                        
+                        # Position du T au début (15 pixels au-delà de la station)
+                        t_pos_start = first_station.pos + direction_start * 15
+                        # Position du T à la fin
+                        t_pos_end = last_station.pos + direction_end * 15
+                        
+                        # Distance au début (vers le T)
+                        dist_to_start = np.linalg.norm(t_pos_start - np.array(world_pos))
+                        # Distance à la fin (vers le T)
+                        dist_to_end = np.linalg.norm(t_pos_end - np.array(world_pos))
+                        
+                        # Si on clique dans la zone d'extension (zone du T)
+                        if dist_to_start < extension_threshold:
+                            self.extend_at_start = True
+                            self.insert_after_index = None
+                            print(f"Mode extension au début de la ligne (zone T)")
+                            return
+                        elif dist_to_end < extension_threshold:
+                            self.extend_at_start = False
+                            self.insert_after_index = None
+                            print(f"Mode extension à la fin de la ligne (zone T)")
+                            return
+                    
+                    # Si pas sur une extrémité, trouver le segment le plus proche
+                    for i in range(len(clicked_line.stations)):
+                        station1 = self.game.stations[clicked_line.stations[i]]
+                        # Pour une boucle, le segment suivant boucle sur le début
+                        if clicked_line.is_loop:
                             station2_idx = (i + 1) % len(clicked_line.stations)
-                            station2 = self.game.stations[clicked_line.stations[station2_idx]]
-                            dist = self._point_to_segment_distance(world_pos, station1.pos, station2.pos)
-                            if dist < min_dist:
-                                min_dist = dist
-                                best_index = i
+                        else:
+                            # Pour une ligne normale, s'arrêter avant la fin
+                            if i >= len(clicked_line.stations) - 1:
+                                break
+                            station2_idx = i + 1
+                        
+                        station2 = self.game.stations[clicked_line.stations[station2_idx]]
+                        dist = self._point_to_segment_distance(world_pos, station1.pos, station2.pos)
+                        
+                        if dist < min_dist:
+                            min_dist = dist
+                            best_index = i
+                    
+                    # Clic sur un segment au milieu -> insertion
+                    if not clicked_line.is_loop:
+                        self.extend_at_start = False
+                        self.insert_after_index = best_index
+                        print(f"Mode insertion au milieu (après station {best_index})")
+                    else:
+                        # Pour une boucle, toujours insérer après le segment cliqué
                         self.insert_after_index = best_index
                         self.extend_at_start = False
-                    print(f"Mode extension de ligne (cliquez sur les stations)")
+                        print(f"Mode insertion dans la boucle (après station {best_index})")
                 return
             
             # Vérifier si on clique sur une station (pour commencer une nouvelle ligne)
@@ -317,8 +379,22 @@ class MetroRenderer:
         elif self.mode == 'draw_line':
             # Trouver la station cliquée
             clicked_station = self._find_clicked_station(world_pos)
-            if clicked_station and clicked_station.id not in self.selected_stations:
-                self.selected_stations.append(clicked_station.id)
+            if clicked_station:
+                # Si on clique sur la première station et qu'on a au moins 3 stations, créer une boucle
+                if len(self.selected_stations) >= 3 and clicked_station.id == self.selected_stations[0]:
+                    # Fermer la boucle
+                    self.selected_stations.append(clicked_station.id)
+                    # Créer la ligne en boucle immédiatement
+                    line = self.game.add_line(self.selected_stations)
+                    if line:
+                        self.game.add_train_to_line(line.id)
+                        print(f"✓ Nouvelle ligne en boucle créée avec {len(self.selected_stations)-1} stations")
+                    else:
+                        print("✗ Impossible de créer la ligne (manque de ressources)")
+                    self.mode = 'normal'
+                    self.selected_stations = []
+                elif clicked_station.id not in self.selected_stations:
+                    self.selected_stations.append(clicked_station.id)
                 
         elif self.mode == 'extend_line':
             # Sélectionner les nouvelles stations
@@ -335,22 +411,6 @@ class MetroRenderer:
                     # Ne pas ajouter une station déjà sur la ligne (sauf pour boucler)
                     if clicked_station.id not in line.stations:
                         self.selected_stations.append(clicked_station.id)
-        
-        elif self.mode == 'make_loop':
-            # Trouver la ligne cliquée
-            for line in self.game.lines:
-                if line is None or line.is_loop:
-                    continue
-                for station_id in line.stations:
-                    station = self.game.stations[station_id]
-                    dist = np.linalg.norm(station.pos - np.array(pos))
-                    if dist < 25:
-                        if self.game.convert_to_loop(line.id):
-                            print(f"✓ Ligne {line.id} convertie en boucle!")
-                        else:
-                            print(f"✗ Impossible de convertir en boucle (manque de tunnels?)")
-                        self.mode = 'normal'
-                        return
                 
         elif self.mode == 'add_train':
             # Trouver la ligne cliquée (via ses stations)
@@ -364,6 +424,36 @@ class MetroRenderer:
                         self.game.add_train_to_line(line.id)
                         self.mode = 'normal'
                         return
+        
+        elif self.mode == 'remove_station':
+            # Étape 1: Sélectionner la ligne
+            if self.selected_line_id is None:
+                for line in self.game.lines:
+                    if line is None:
+                        continue
+                    for station_id in line.stations:
+                        station = self.game.stations[station_id]
+                        dist = np.linalg.norm(station.pos - np.array(pos))
+                        if dist < 25:
+                            self.selected_line_id = line.id
+                            print(f"Ligne {line.id} sélectionnée. Cliquez sur une station pour la retirer.")
+                            return
+            # Étape 2: Retirer la station cliquée de la ligne sélectionnée
+            else:
+                line = self.game.lines[self.selected_line_id]
+                clicked_station = self._find_clicked_station(pos)
+                if clicked_station and clicked_station.id in line.stations:
+                    if self.game.remove_station_from_line(self.selected_line_id, clicked_station.id):
+                        print(f"✓ Station {clicked_station.id} retirée de la ligne {self.selected_line_id}")
+                        self.selected_line_id = None
+                        self.mode = 'normal'
+                    else:
+                        print(f"✗ Impossible de retirer cette station (ligne doit avoir au moins 2 stations)")
+                        self.selected_line_id = None
+                        self.mode = 'normal'
+                else:
+                    print("Cette station n'est pas sur la ligne sélectionnée")
+                    self.selected_line_id = None
     
     def _find_clicked_station(self, world_pos):
         """Trouve la station cliquée en coordonnées monde"""
@@ -375,23 +465,65 @@ class MetroRenderer:
     
     def _find_clicked_line(self, world_pos):
         """Trouve la ligne cliquée en coordonnées monde"""
+        line_spacing = (LINEWIDTH * 2) / self.zoom
+        
         for line in self.game.lines:
             if line is None:
                 continue
             # Vérifier si on clique près d'un segment de la ligne
             for i in range(len(line.stations) - 1):
-                station1 = self.game.stations[line.stations[i]]
-                station2 = self.game.stations[line.stations[i + 1]]
+                u, v = line.stations[i], line.stations[i + 1]
+                station1 = self.game.stations[u]
+                station2 = self.game.stations[v]
                 
-                # Distance point-segment
-                if self._point_to_segment_distance(world_pos, station1.pos, station2.pos) < LINE_CLICK_RADIUS / self.zoom:
+                # Calculer l'offset pour ce segment (même logique que dans _draw_line)
+                direction = station2.pos - station1.pos
+                length = np.linalg.norm(direction)
+                offset = np.array([0.0, 0.0])
+                
+                if length > 0 and self.game.graph.has_edge(u, v):
+                    direction = direction / length
+                    shared_lines = self.game.graph[u][v].get('lines', [])
+                    if len(shared_lines) > 1:
+                        perpendicular = np.array([-direction[1], direction[0]])
+                        line_index = shared_lines.index(line.id) if line.id in shared_lines else 0
+                        total_lines = len(shared_lines)
+                        offset_distance = (line_index - (total_lines - 1) / 2) * line_spacing
+                        offset = perpendicular * offset_distance
+                
+                # Appliquer l'offset aux positions
+                station1_pos = station1.pos + offset
+                station2_pos = station2.pos + offset
+                
+                # Distance point-segment avec offset
+                if self._point_to_segment_distance(world_pos, station1_pos, station2_pos) < LINE_CLICK_RADIUS / self.zoom:
                     return line
             
             # Pour les boucles, vérifier le segment de fermeture
             if line.is_loop and len(line.stations) > 0:
-                station1 = self.game.stations[line.stations[-1]]
-                station2 = self.game.stations[line.stations[0]]
-                if self._point_to_segment_distance(world_pos, station1.pos, station2.pos) < LINE_CLICK_RADIUS / self.zoom:
+                u, v = line.stations[-1], line.stations[0]
+                station1 = self.game.stations[u]
+                station2 = self.game.stations[v]
+                
+                # Calculer l'offset pour le segment de fermeture
+                direction = station2.pos - station1.pos
+                length = np.linalg.norm(direction)
+                offset = np.array([0.0, 0.0])
+                
+                if length > 0 and self.game.graph.has_edge(u, v):
+                    direction = direction / length
+                    shared_lines = self.game.graph[u][v].get('lines', [])
+                    if len(shared_lines) > 1:
+                        perpendicular = np.array([-direction[1], direction[0]])
+                        line_index = shared_lines.index(line.id) if line.id in shared_lines else 0
+                        total_lines = len(shared_lines)
+                        offset_distance = (line_index - (total_lines - 1) / 2) * line_spacing
+                        offset = perpendicular * offset_distance
+                
+                station1_pos = station1.pos + offset
+                station2_pos = station2.pos + offset
+                
+                if self._point_to_segment_distance(world_pos, station1_pos, station2_pos) < LINE_CLICK_RADIUS / self.zoom:
                     return line
         
         return None
@@ -449,6 +581,8 @@ class MetroRenderer:
             self._draw_temp_line()
         elif self.mode == 'extend_line':
             self._draw_extend_preview()
+        elif self.mode == 'remove_station':
+            self._draw_remove_station_preview()
 
         # 5. Dessiner l'UI
         self._draw_ui()
@@ -486,45 +620,141 @@ class MetroRenderer:
             pygame.draw.line(self.screen, (80, 120, 160), (x_screen + width//2, 0), (x_screen + width//2, self.height), 2)
     
     def _draw_line(self, line):
-        """Dessine une ligne de métro"""
+        """Dessine une ligne de métro avec extensions aux extrémités"""
         stations = line.stations
+        width = max(2, int(LINEWIDTH * self.zoom))
+        extension_length = int(EXTENSION_LENGTH * self.zoom)  # Longueur de l'extension au-delà de la station
+        line_spacing = LINEWIDTH / self.zoom  # Espacement entre lignes parallèles
+        
         for i in range(len(stations) - 1):
             u, v = stations[i], stations[i+1]
             station_u = self.game.stations[u]
             station_v = self.game.stations[v]
-            pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
-            pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
+            pos_u_world = station_u.pos
+            pos_v_world = station_v.pos
+            
+            # Calculer la direction du segment
+            direction = pos_v_world - pos_u_world
+            length = np.linalg.norm(direction)
+            if length > 0:
+                direction = direction / length
+            
+            # Calculer l'offset pour les lignes parallèles
+            offset = np.array([0.0, 0.0])
+            if self.game.graph.has_edge(u, v):
+                shared_lines = self.game.graph[u][v].get('lines', [])
+                if len(shared_lines) > 1:
+                    # Calculer le vecteur perpendiculaire
+                    perpendicular = np.array([-direction[1], direction[0]])
+                    # Trouver l'index de la ligne courante
+                    line_index = shared_lines.index(line.id) if line.id in shared_lines else 0
+                    # Calculer l'offset centré
+                    total_lines = len(shared_lines)
+                    offset_distance = (line_index - (total_lines - 1) / 2) * line_spacing
+                    offset = perpendicular * offset_distance
+            
+            # Appliquer l'offset
+            pos_u_world_offset = pos_u_world + offset
+            pos_v_world_offset = pos_v_world + offset
+            
+            # Étendre le segment aux extrémités si c'est le début ou la fin (et pas une boucle)
+            start_pos = pos_u_world_offset
+            end_pos = pos_v_world_offset
+            
+            if not line.is_loop:
+                if i == 0:  # Premier segment - étendre au début
+                    start_pos = pos_u_world_offset - direction * (extension_length / self.zoom)
+                if i == len(stations) - 2:  # Dernier segment - étendre à la fin
+                    end_pos = pos_v_world_offset + direction * (extension_length / self.zoom)
+            
+            # Convertir en coordonnées écran
+            pos_u = self.world_to_screen(start_pos[0], start_pos[1])
+            pos_v = self.world_to_screen(end_pos[0], end_pos[1])
             
             # Vérifier si c'est un tunnel
             is_tunnel = False
             if self.game.graph.has_edge(u, v):
                 is_tunnel = self.game.graph[u][v].get('tunnel', False)
             
-            width = max(2, int(5 * self.zoom))
             if is_tunnel:
-                # Dessiner un tunnel (ligne pointillée)
+                # Dessiner un tunnel (ligne pointillée) que au dessus de la rivière
                 self._draw_dashed_line(pos_u, pos_v, line.color, width, int(10 * self.zoom))
             else:
                 # Ligne normale
                 pygame.draw.line(self.screen, line.color, pos_u, pos_v, width)
         
+        # Dessiner les marqueurs en T aux extrémités (si pas une boucle)
+        # if not line.is_loop and len(stations) >= 2:
+        t_bar_width = int(12 * self.zoom)  # Largeur de la barre du T
+        t_stem_length = int(8 * self.zoom)  # Longueur de la tige du T
+        t_thickness = max(2, int(3 * self.zoom))
+        
+        # Marqueur T au début
+        first_station = self.game.stations[stations[0]]
+        second_station = self.game.stations[stations[1]]
+        direction_start = first_station.pos - second_station.pos
+        length_start = np.linalg.norm(direction_start)
+        if length_start > 0:
+            direction_start = direction_start / length_start
+            # Point de départ du T (au bout de l'extension)
+            t_start = first_station.pos + direction_start * (extension_length / self.zoom)
+            # Point de fin de la tige du T
+            t_end = first_station.pos + direction_start * ((extension_length - t_stem_length) / self.zoom)
+            
+            # Dessiner la tige du T (dans la direction de la ligne)
+            t_start_screen = self.world_to_screen(t_start[0], t_start[1])
+            t_end_screen = self.world_to_screen(t_end[0], t_end[1])
+            pygame.draw.line(self.screen, line.color, t_start_screen, t_end_screen, t_thickness)
+            
+            # Dessiner la barre du T (perpendiculaire à la ligne)
+            perp = np.array([-direction_start[1], direction_start[0]])
+            t_left = t_start + perp * (t_bar_width / (2 * self.zoom))
+            t_right = t_start - perp * (t_bar_width / (2 * self.zoom))
+            t_left_screen = self.world_to_screen(t_left[0], t_left[1])
+            t_right_screen = self.world_to_screen(t_right[0], t_right[1])
+            pygame.draw.line(self.screen, line.color, t_left_screen, t_right_screen, t_thickness)
+        
+        # Marqueur T à la fin
+        last_station = self.game.stations[stations[-1]]
+        before_last_station = self.game.stations[stations[-2]]
+        direction_end = last_station.pos - before_last_station.pos
+        length_end = np.linalg.norm(direction_end)
+        if length_end > 0:
+            direction_end = direction_end / length_end
+            # Point de départ du T (au bout de l'extension)
+            t_start = last_station.pos + direction_end * (extension_length / self.zoom)
+            # Point de fin de la tige du T
+            t_end = last_station.pos + direction_end * ((extension_length - t_stem_length) / self.zoom)
+            
+            # Dessiner la tige du T (dans la direction de la ligne)
+            t_start_screen = self.world_to_screen(t_start[0], t_start[1])
+            t_end_screen = self.world_to_screen(t_end[0], t_end[1])
+            pygame.draw.line(self.screen, line.color, t_start_screen, t_end_screen, t_thickness)
+            
+            # Dessiner la barre du T (perpendiculaire à la ligne)
+            perp = np.array([-direction_end[1], direction_end[0]])
+            t_left = t_start + perp * (t_bar_width / (2 * self.zoom))
+            t_right = t_start - perp * (t_bar_width / (2 * self.zoom))
+            t_left_screen = self.world_to_screen(t_left[0], t_left[1])
+            t_right_screen = self.world_to_screen(t_right[0], t_right[1])
+            pygame.draw.line(self.screen, line.color, t_left_screen, t_right_screen, t_thickness)
+
         # Si c'est une boucle, connecter la dernière à la première
-        if line.is_loop and len(stations) > 2:
-            u, v = stations[-1], stations[0]
-            station_u = self.game.stations[u]
-            station_v = self.game.stations[v]
-            pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
-            pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
+        # if line.is_loop and len(stations) > 2:
+        #     u, v = stations[-1], stations[0]
+        #     station_u = self.game.stations[u]
+        #     station_v = self.game.stations[v]
+        #     pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
+        #     pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
             
-            is_tunnel = False
-            if self.game.graph.has_edge(u, v):
-                is_tunnel = self.game.graph[u][v].get('tunnel', False)
+        #     is_tunnel = False
+        #     if self.game.graph.has_edge(u, v):
+        #         is_tunnel = self.game.graph[u][v].get('tunnel', False)
             
-            width = max(2, int(5 * self.zoom))
-            if is_tunnel:
-                self._draw_dashed_line(pos_u, pos_v, line.color, width, int(10 * self.zoom))
-            else:
-                pygame.draw.line(self.screen, line.color, pos_u, pos_v, width)
+        #     if is_tunnel:
+        #         self._draw_dashed_line(pos_u, pos_v, line.color, width, int(10 * self.zoom))
+        #     else:
+        #         pygame.draw.line(self.screen, line.color, pos_u, pos_v, width)
     
     def _draw_dashed_line(self, start, end, color, width, dash_length):
         """Dessine une ligne pointillée pour représenter un tunnel"""
@@ -553,6 +783,14 @@ class MetroRenderer:
             width = max(2, int(3 * self.zoom))
             pygame.draw.line(self.screen, (150, 150, 150), pos_u, pos_v, width)
         
+        # Si on a au moins 3 stations, surligner la première station pour montrer qu'on peut fermer la boucle
+        if len(self.selected_stations) >= 3:
+            first_station = self.game.stations[self.selected_stations[0]]
+            first_pos = self.world_to_screen(first_station.pos[0], first_station.pos[1])
+            # Cercle vert pulsant pour indiquer qu'on peut fermer la boucle
+            pulse = int(5 + 3 * abs(np.sin(self.game.time * 0.1)))
+            pygame.draw.circle(self.screen, (0, 255, 0), first_pos, int((20 + pulse) * self.zoom), 3)
+        
         # Ligne vers la souris
         if len(self.selected_stations) > 0:
             last_station = self.game.stations[self.selected_stations[-1]]
@@ -578,17 +816,102 @@ class MetroRenderer:
                 pygame.draw.line(self.screen, (255, 200, 0), pos_u, pos_v, width_highlight)
                 pygame.draw.line(self.screen, line.color, pos_u, pos_v, width_line)
             
+            # Afficher les marqueurs en T pulsants aux extrémités si aucune station n'est sélectionnée
+            if len(self.selected_stations) == 0 and not line.is_loop:
+                t_bar_width = int(15 * self.zoom)
+                t_stem_length = int(10 * self.zoom)
+                t_thickness = max(3, int(4 * self.zoom))
+                pulse = abs(np.sin(self.game.time * 0.15))
+                pulse_color_start = (int(0 + 255 * pulse), int(150 + 105 * pulse), 255)
+                pulse_color_end = (255, int(150 + 105 * pulse), int(0 + 255 * pulse))
+                extension_length = int(EXTENSION_LENGTH * self.zoom)
+                
+                # Marqueur T au début (bleu pulsant)
+                first_station = self.game.stations[line.stations[0]]
+                second_station = self.game.stations[line.stations[1]]
+                direction_start = first_station.pos - second_station.pos
+                length_start = np.linalg.norm(direction_start)
+                if length_start > 0:
+                    direction_start = direction_start / length_start
+                    # Point de départ du T (au bout de l'extension)
+                    t_start = first_station.pos + direction_start * (extension_length / self.zoom)
+                    t_end = first_station.pos + direction_start * ((extension_length - t_stem_length) / self.zoom)
+                    
+                    # Dessiner la tige du T
+                    t_start_screen = self.world_to_screen(t_start[0], t_start[1])
+                    t_end_screen = self.world_to_screen(t_end[0], t_end[1])
+                    pygame.draw.line(self.screen, pulse_color_start, t_start_screen, t_end_screen, t_thickness)
+                    
+                    # Dessiner la barre du T
+                    perp = np.array([-direction_start[1], direction_start[0]])
+                    t_left = t_start + perp * (t_bar_width / (2 * self.zoom))
+                    t_right = t_start - perp * (t_bar_width / (2 * self.zoom))
+                    t_left_screen = self.world_to_screen(t_left[0], t_left[1])
+                    t_right_screen = self.world_to_screen(t_right[0], t_right[1])
+                    pygame.draw.line(self.screen, pulse_color_start, t_left_screen, t_right_screen, t_thickness)
+                
+                # Marqueur T à la fin (orange pulsant)
+                last_station = self.game.stations[line.stations[-1]]
+                before_last_station = self.game.stations[line.stations[-2]]
+                direction_end = last_station.pos - before_last_station.pos
+                length_end = np.linalg.norm(direction_end)
+                if length_end > 0:
+                    direction_end = direction_end / length_end
+                    # Point de départ du T (au bout de l'extension)
+                    t_start = last_station.pos + direction_end * (extension_length / self.zoom)
+                    t_end = last_station.pos + direction_end * ((extension_length - t_stem_length) / self.zoom)
+                    
+                    # Dessiner la tige du T
+                    t_start_screen = self.world_to_screen(t_start[0], t_start[1])
+                    t_end_screen = self.world_to_screen(t_end[0], t_end[1])
+                    pygame.draw.line(self.screen, pulse_color_end, t_start_screen, t_end_screen, t_thickness)
+                    
+                    # Dessiner la barre du T
+                    perp = np.array([-direction_end[1], direction_end[0]])
+                    t_left = t_start + perp * (t_bar_width / (2 * self.zoom))
+                    t_right = t_start - perp * (t_bar_width / (2 * self.zoom))
+                    t_left_screen = self.world_to_screen(t_left[0], t_left[1])
+                    t_right_screen = self.world_to_screen(t_right[0], t_right[1])
+                    pygame.draw.line(self.screen, pulse_color_end, t_left_screen, t_right_screen, t_thickness)
+            
+            # Si on est en mode boucle, surligner aussi la connexion de fin
+            if line.is_loop:
+                u, v = line.stations[-1], line.stations[0]
+                station_u = self.game.stations[u]
+                station_v = self.game.stations[v]
+                pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
+                pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
+                width_highlight = max(4, int(8 * self.zoom))
+                width_line = max(3, int(5 * self.zoom))
+                pygame.draw.line(self.screen, (255, 200, 0), pos_u, pos_v, width_highlight)
+                pygame.draw.line(self.screen, line.color, pos_u, pos_v, width_line)
+            
             # Dessiner les nouvelles stations à ajouter
             if len(self.selected_stations) > 0:
-                # Point de connexion
-                if self.extend_at_start:
+                # Point de connexion selon le mode d'extension
+                if self.insert_after_index is not None:
+                    # Insertion au milieu : connecter après la station à l'index spécifié
+                    connect_station = self.game.stations[line.stations[self.insert_after_index]]
+                    first_new = self.selected_stations[0]
+                    
+                    # Marquer le point d'insertion avec un cercle vert
+                    connect_pos = self.world_to_screen(connect_station.pos[0], connect_station.pos[1])
+                    pygame.draw.circle(self.screen, (0, 255, 0), connect_pos, int(20 * self.zoom), 3)
+                elif self.extend_at_start:
                     connect_station = self.game.stations[line.stations[0]]
                     first_new = self.selected_stations[0]
+                    
+                    # Marquer le début avec un cercle bleu
+                    connect_pos = self.world_to_screen(connect_station.pos[0], connect_station.pos[1])
+                    pygame.draw.circle(self.screen, (0, 150, 255), connect_pos, int(20 * self.zoom), 3)
                 else:
                     connect_station = self.game.stations[line.stations[-1]]
                     first_new = self.selected_stations[0]
+                    
+                    # Marquer la fin avec un cercle orange
+                    connect_pos = self.world_to_screen(connect_station.pos[0], connect_station.pos[1])
+                    pygame.draw.circle(self.screen, (255, 150, 0), connect_pos, int(20 * self.zoom), 3)
                 
-                connect_pos = self.world_to_screen(connect_station.pos[0], connect_station.pos[1])
                 new_station = self.game.stations[first_new]
                 new_pos = self.world_to_screen(new_station.pos[0], new_station.pos[1])
                 width = max(2, int(3 * self.zoom))
@@ -608,6 +931,44 @@ class MetroRenderer:
                 mouse_pos = pygame.mouse.get_pos()
                 width_mouse = max(1, int(2 * self.zoom))
                 pygame.draw.line(self.screen, (200, 200, 200), last_pos, mouse_pos, width_mouse)
+    
+    def _draw_remove_station_preview(self):
+        """Dessine l'aperçu lors du retrait d'une station"""
+        if self.selected_line_id is not None:
+            line = self.game.lines[self.selected_line_id]
+            # Surligner la ligne sélectionnée en rouge
+            for i in range(len(line.stations) - 1):
+                u, v = line.stations[i], line.stations[i+1]
+                station_u = self.game.stations[u]
+                station_v = self.game.stations[v]
+                pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
+                pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
+                # Dessiner une ligne épaisse rouge pour surligner
+                width_highlight = max(4, int(8 * self.zoom))
+                width_line = max(3, int(5 * self.zoom))
+                pygame.draw.line(self.screen, (255, 50, 50), pos_u, pos_v, width_highlight)
+                pygame.draw.line(self.screen, line.color, pos_u, pos_v, width_line)
+            
+            # Si c'est une boucle, surligner aussi la connexion de fin
+            if line.is_loop:
+                u, v = line.stations[-1], line.stations[0]
+                station_u = self.game.stations[u]
+                station_v = self.game.stations[v]
+                pos_u = self.world_to_screen(station_u.pos[0], station_u.pos[1])
+                pos_v = self.world_to_screen(station_v.pos[0], station_v.pos[1])
+                width_highlight = max(4, int(8 * self.zoom))
+                width_line = max(3, int(5 * self.zoom))
+                pygame.draw.line(self.screen, (255, 50, 50), pos_u, pos_v, width_highlight)
+                pygame.draw.line(self.screen, line.color, pos_u, pos_v, width_line)
+            
+            # Dessiner un X sur chaque station de la ligne pour montrer qu'elles peuvent être retirées
+            for station_id in line.stations:
+                station = self.game.stations[station_id]
+                x, y = self.world_to_screen(station.pos[0], station.pos[1])
+                size = int(12 * self.zoom)
+                # Dessiner un X rouge
+                pygame.draw.line(self.screen, (255, 0, 0), (x - size, y - size), (x + size, y + size), 3)
+                pygame.draw.line(self.screen, (255, 0, 0), (x - size, y + size), (x + size, y - size), 3)
 
     def _draw_station(self, station):
         x, y = self.world_to_screen(station.pos[0], station.pos[1])
@@ -786,11 +1147,6 @@ class MetroRenderer:
                 line = self.game.lines[self.selected_line_id]
                 direction = "START" if self.extend_at_start else "END"
                 help_text = f"Extending line {self.selected_line_id} at {direction}. Click new stations, ENTER to confirm, ESC to cancel."
-            help_surf = self.font.render(help_text, True, (255, 100, 0))
-            self.screen.blit(help_surf, (10, help_y))
-            
-        elif self.mode == 'make_loop':
-            help_text = "Click on a line to convert it to a loop (connects ends). ESC to cancel."
             help_surf = self.font.render(help_text, True, (255, 100, 0))
             self.screen.blit(help_surf, (10, help_y))
             
